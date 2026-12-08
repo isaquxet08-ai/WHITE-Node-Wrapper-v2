@@ -325,6 +325,27 @@ class WhiteEngine(val context: Context) {
         private var tickStarted = false
         private var tickAccNs = 0L; private var tickN = 0; private var pumpAcc = 0L
 
+        // ═══ T87-A 性能剖析: 桥调用耗时 vs 纯 JS 计算 (第一步数据锁定) ═══
+        // 三类桥绑定入口统一累计桥耗时; jsTick - bridge = 纯JS计算。热方法按耗时Top打印。
+        private var bridgeAccNs = 0L; private var bridgeCallN = 0L
+        private val bridgeMethodNs = HashMap<String, Long>()
+        private val bridgeMethodN = HashMap<String, Long>()
+        private var bridgeProfiling = false   // 仅 tick 窗口内计时, boot 阶段桥调用不污染
+
+        /** 桥调用统一计时包装: 三类绑定入口都套这层, 耗时记到 bridgeAccNs + 方法Top */
+        private inline fun <T> bridgeTimed(name: String, block: () -> T): T {
+            val t0 = android.os.SystemClock.elapsedRealtimeNanos()
+            try { return block() }
+            finally {
+                if (bridgeProfiling) {
+                    val d = android.os.SystemClock.elapsedRealtimeNanos() - t0
+                    bridgeAccNs += d; bridgeCallN++
+                    bridgeMethodNs[name] = (bridgeMethodNs[name] ?: 0L) + d
+                    bridgeMethodN[name] = (bridgeMethodN[name] ?: 0L) + 1
+                }
+            }
+        }
+
         // v4.9.1: 逻辑线程看门狗 — boot 脚本执行中静默死 (T83: SIGSEGV 无 tombstone) 时自动留线程栈尸检
         @Volatile private var lastProgressNs = 0L      // boot 脚本每加载/eval 一个更新
         @Volatile private var bootInProgress = false
@@ -654,12 +675,22 @@ class WhiteEngine(val context: Context) {
                         lastTickNs = now
                         if (dt <= 0f || dt > 0.25f) dt = 0.016f   // 跳变防护 (休眠恢复/卡顿)
                         val t0 = android.os.SystemClock.elapsedRealtimeNanos()
+                        bridgeProfiling = true
                         runTick(dt)
+                        bridgeProfiling = false
                         val t1 = android.os.SystemClock.elapsedRealtimeNanos()
                         tickAccNs += t1 - t0; tickN++
                         if (tickN >= 10) {
-                            FileLogger.w("PerfLogic", "tick 分解(每帧均值 x$tickN): jsTick=%.1fms pump=%.0f".format(tickAccNs / 1_000_000.0 / tickN, pumpAcc.toDouble() / tickN))
+                            // T87-A: 桥耗时 vs 纯JS 分离 — jsTick 是墙钟总时长, 扣掉桥耗时即解释器纯计算
+                            val jsMs = tickAccNs / 1_000_000.0 / tickN
+                            val brMs = bridgeAccNs / 1_000_000.0 / tickN
+                            val pureMs = kotlin.math.max(0.0, jsMs - brMs)
+                            val top = bridgeMethodNs.entries.sortedByDescending { it.value }.take(5)
+                                .joinToString(" ") { "${it.key}=%.2fms/%d次".format(it.value / 1_000_000.0, bridgeMethodN[it.key] ?: 0L) }
+                            FileLogger.w("PerfLogic", "tick分解(x$tickN): jsTick=%.2fms bridge=%.2fms pureJS=%.2fms callN=%d/帧 pump=%.0f | 热方法Top5: %s"
+                                .format(jsMs, brMs, pureMs, bridgeCallN / tickN, pumpAcc.toDouble() / tickN, if (top.isEmpty()) "无" else top))
                             tickAccNs = 0; tickN = 0; pumpAcc = 0
+                            bridgeAccNs = 0; bridgeCallN = 0; bridgeMethodNs.clear(); bridgeMethodN.clear()
                         }
                         ch.postFrameCallback(this)
                     }
@@ -803,16 +834,19 @@ class WhiteEngine(val context: Context) {
                 if (mode == "GL_QUEUE" && isVoid) {
                     // 无返回值 GL 调用 → 录制入队, GL 线程帧首回放 (热路径零跨线程等待)
                     holder.setProperty(m.name, JSCallFunction { args ->
+                        bridgeTimed("队列:${m.name}") {   // T87-A 桥计时
                         com.white.engine.core.BlackBox.beat("小核JS", "GL队列:${m.name}")   // T86 逐调用心跳
                         val a = marshal(args)
                         glCmdQueue.add { m.invoke(target, *a) }
                         null
+                        }
                     })
                     continue
                 }
                 if ((mode == "GL_QUEUE") || (mode == "LATCH_RET" && (m.name in glSerialSet || (!isVoid && m.name in latchSet)))) {
                     // 有返回值 GL 调用 / T87 位图串行调用 → latch 到 GL 线程取真值; 先排空队列保证状态顺序
                     holder.setProperty(m.name, JSCallFunction { args ->
+                        bridgeTimed("latch:${m.name}") {   // T87-A 桥计时 (含等 GL 线程返回)
                         com.white.engine.core.BlackBox.beat("小核JS", "latch:${m.name}")   // T86 逐调用心跳
                         val a = marshal(args)
                         var result: Any? = null
@@ -829,11 +863,13 @@ class WhiteEngine(val context: Context) {
                                 FileLogger.w("LogicHost", "GL 同步查询超时 ${m.name} (3s)")
                         } catch (e: InterruptedException) { }
                         result
+                        }
                     })
                     continue
                 }
                 // DIRECT (或 LATCH_RET 的非 GL 方法): 内联执行 (原逻辑)
                 holder.setProperty(m.name, JSCallFunction { args ->
+                    bridgeTimed("直调:${m.name}") {   // T87-A 桥计时
                     com.white.engine.core.BlackBox.beat("小核JS", "直调:${m.name}")   // T86 逐调用心跳
                     val a = marshal(args)
                     try {
@@ -843,6 +879,7 @@ class WhiteEngine(val context: Context) {
                         FileLogger.w("LogicHost", "!! 桥方法 $name.${m.name} 抛异常: ${deepDesc(e)}")
                         e.stackTrace.take(6).forEach { FileLogger.w("LogicHost", "    at $it") }
                         throw e
+                    }
                     }
                 })
             }
