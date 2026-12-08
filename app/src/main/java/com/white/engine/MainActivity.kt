@@ -116,18 +116,7 @@ class MainActivity : Activity() {
         // 📜 T85: 黑匣子第一个启动 — 会话目录/全核心跳/进程外哨兵 (内部先通 FileLogger, 先于一切)
         com.white.engine.core.BlackBox.boot(this)
         FileLogger.w("MainActivity", "onCreate 开始")
-        // v4.9.1: Java 层崩溃黑匣子 — UncaughtExceptionHandler 落盘 04-崩溃日志/java.txt (native 崩溃走 logcat -b crash)
-        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { t, e ->
-            try {
-                val dir = java.io.File(com.white.engine.core.FileLogger.EXTERNAL_DIR, "04-崩溃日志")
-                dir.mkdirs()
-                java.io.File(dir, "java.txt").appendText(
-                    "==== ${java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())} thread=${t.name} ====\n" +
-                    android.util.Log.getStackTraceString(e) + "\n")
-            } catch (ignored: Throwable) {}
-            prevHandler?.uncaughtException(t, e)
-        }
+        // T87-B: Java 崩溃统一由 FileLogger.boot 的钩子原样打进 logcat → 通用日志, 不再单写 java.txt
 
         super.onCreate(savedInstanceState)
 
@@ -265,7 +254,7 @@ class MainActivity : Activity() {
             FileLogger.w("MainActivity", "存储权限: " + if (granted) "已授予" else "被拒绝 (日志暂存私有目录)")
             if (granted) {
                 FileLogger.relocate()
-                com.white.engine.core.BlackBox.relocate()   // T86-B: 黑匣子会话一并迁到日志盘
+                LogcatCapture.relocate()   // T87-B: 通用日志抓取迁到外部存储
             } else {
                 // T86-B: 弹窗被拒 (尤其是"不再询问") → 引导到应用详情页手动开权限, 日志系统必须接通
                 try {
@@ -302,12 +291,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         glView.onResume()
-        // T86-B: 从应用详情页授权回来 → 自动重试接通外部日志 (黑匣子会话同盘, 一并恢复)
+        // T87-B: 从应用详情页授权回来 → 自动把通用日志抓取迁到外部存储
         if (Build.VERSION.SDK_INT < 29 &&
             checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             FileLogger.relocate()
-            com.white.engine.core.BlackBox.relocate()   // T86-B
+            LogcatCapture.relocate()
         }
     }
 
