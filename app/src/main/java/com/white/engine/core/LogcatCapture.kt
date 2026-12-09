@@ -9,8 +9,8 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * LogcatCapture — 通用日志落盘 (v4.9.4-native-C / T87-C)
  *
- * 一条规则: 程序用 android.util.Log 原样打印, 这里把 logcat 的输出原封不动
- * 写进**一个**文件, 不分类、不拼格式、不加任何装饰:
+ * 一条规则: logcat 的输出原封不动写进**一个**文件 — 无 --pid / 无 tag 过滤,
+ * 系统日志 / Activity 活动 / 所有进程, 有啥装啥。不分类、不拼格式、不加任何装饰:
  *
  *   /storage/emulated/0/WHITE/日志/通用日志.log   (外部不可写 → filesDir 同路径)
  *
@@ -40,9 +40,9 @@ object LogcatCapture {
         thread = Thread({
             var proc: Process? = null
             try {
-                // 默认 main buffer — 第三方 App 唯一可读的缓冲, "--pid" 只取本进程
+                // 全量抓取: 无 --pid / 无 tag 过滤 — 系统日志 / Activity 活动 / 所有进程, logcat 吐什么装什么
                 proc = Runtime.getRuntime().exec(arrayOf(
-                    "logcat", "-v", "threadtime", "--pid=${android.os.Process.myPid()}"
+                    "logcat", "-v", "threadtime"
                 ))
                 BufferedReader(InputStreamReader(proc!!.inputStream)).use { r ->
                     var path = sinkRef.get().absolutePath
@@ -74,11 +74,11 @@ object LogcatCapture {
         }
     }
 
-    /** 把启动前的 logcat 缓冲原样 dump 进文件 (仅本进程, 无 -b crash) */
+    /** 把启动前的 logcat 缓冲全量 dump 进文件 (所有进程, 无过滤, 无 -b crash) */
     private fun dumpHistory(f: File) {
         try {
             val p = Runtime.getRuntime().exec(arrayOf(
-                "logcat", "-d", "-v", "threadtime", "--pid=${android.os.Process.myPid()}"
+                "logcat", "-d", "-v", "threadtime"
             ))
             p.inputStream.bufferedReader().useLines { lines ->
                 java.io.BufferedWriter(java.io.FileWriter(f, true)).use { w ->

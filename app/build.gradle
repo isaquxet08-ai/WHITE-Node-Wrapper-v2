@@ -2,7 +2,7 @@ plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android {
     namespace 'com.white.engine'
     compileSdk 34
-    defaultConfig { applicationId "com.white.game.cliop"; minSdk 24; targetSdk 28; versionCode 100; versionName "4.9.4-native-D" }
+    defaultConfig { applicationId "com.white.game.cliop"; minSdk 24; targetSdk 28; versionCode 101; versionName "4.9.4-native-E" }
     // T87-D: 实验版 — 打开 debuggable 让 ART 正常加载 jdwp agent (验证 JDWP 是否为游戏起不来的真因)
     buildTypes { release { minifyEnabled false; debuggable true } }
     lint { checkReleaseBuilds false; abortOnError false }   // T87: lintVitalRelease 误报 targetSdk(Google Play 仅对上架生效, 本地侧载不受影响)
