@@ -437,7 +437,12 @@ class WhiteEngine(val context: Context) {
                     { t, d -> this@WhiteEngine.logic.onAudioEvent(t, d) }
                 )
                 try {
+                    // T89: 编译加载阶段横幅 — 全链路打点, 零过滤落盘供黑屏定位
+                    FileLogger.w("BootTrace", "════ 编译加载阶段开始: ${scripts.size} 脚本, GL就绪=$glContextReady ════")
+                    // T88: V8 引擎启动打点 — so 加载/JIT 初始化失败时留痕 (黑屏定位)
+                    FileLogger.w("LogicHost", "V8 引擎启动: 创建 runtime (libj2v8.so 加载中)")
                     val js = QuickJSContext.create()
+                    FileLogger.w("LogicHost", "V8 引擎就绪: runtime 创建成功")
                     val engineBridge = object : JsbBridge {
                         override fun log(level: String, msg: String) = FileLogger.w("LogicJS", "[$level] $msg")
                         override fun emit(event: String, data: String) { this@WhiteEngine.emit("logic.$event", data) }
@@ -550,8 +555,12 @@ class WhiteEngine(val context: Context) {
                     bindGlBatch(js, glBridge)
                     qjs = js
                     // M2.3: 浏览器环境垫片先于任何脚本挂载 (console/timers/rAF/URL/localStorage/DOM占位)
+                    val tShim = android.os.SystemClock.elapsedRealtime()
+                    FileLogger.w("BootTrace", "shim.js 读取开始")
                     val shim = this@WhiteEngine.context.assets.open("logic/shim.js").bufferedReader().use { it.readText() }
+                    FileLogger.w("BootTrace", "shim.js 读取完成 ${shim.length / 1024}KB, 求值开始")
                     js.evaluate(shim, "shim.js")
+                    FileLogger.w("BootTrace", "shim.js 求值完成 (${android.os.SystemClock.elapsedRealtime() - tShim}ms)")
                     // 原版脚本链: 按序求值, 单脚本失败不阻断
                     // v4.5.3: 字节码预编译缓存 — compile() 一次存盘, 之后启动 execute(byte[]) 跳过解析
                     // (white-engine.js 1.3MB 解析 ~1.2s → 字节码加载 ~0.1s); 缓存按 versionName 隔离, 升级自动失效
@@ -559,6 +568,7 @@ class WhiteEngine(val context: Context) {
                         "jbcache/" + (this@WhiteEngine.context.packageManager.getPackageInfo(this@WhiteEngine.context.packageName, 0).versionName ?: "v"))
                     for ((name, src) in scripts) {
                         val t0 = android.os.SystemClock.elapsedRealtime()
+                        FileLogger.w("BootTrace", "▶ 进入脚本 $name (${src.length / 1024}KB) 求值开始")
                         try {
                             var loaded = false
                             if (src.length >= 50_000) {   // 小脚本编译开销不划算, 直接源码求值
@@ -580,7 +590,7 @@ class WhiteEngine(val context: Context) {
                                         f.parentFile?.mkdirs()
                                         val bc = js.compile(src)
                                         if (bc != null && bc.size > 0) { f.writeBytes(bc); loaded = true }
-                                        FileLogger.w("LogicHost", "脚本 $name 已编译缓存 (${(bc?.size ?: 0) / 1024}KB 字节码)")
+                                        else FileLogger.w("LogicHost", "脚本 $name 字节码缓存跳过 (V8 JIT 模式, 无需预编译)")
                                     } catch (cFail: Throwable) {
                                         FileLogger.w("LogicHost", "脚本 $name 字节码编译失败 (不影响运行): ${cFail.message}")
                                     }

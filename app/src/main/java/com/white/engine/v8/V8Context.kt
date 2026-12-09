@@ -91,12 +91,24 @@ class QuickJSContext internal constructor(private val v8: V8) {
     /** 求值脚本 (filename 供异常定位)。无返回值的 __tick/脚本加载返回 null */
     fun evaluate(script: String): Any? = evaluate(script, "<eval>")
 
-    fun evaluate(script: String, name: String): Any? = try {
-        val r = v8.executeScript(script, name, 0)
-        if (r is V8Value) global.toKotlin(r) else r
-    } catch (e: V8ResultUndefined) {
-        // V8: 表达式无返回值时抛此异常 (对应 QuickJS 返回 undefined) — 吞掉, 返回 null
-        null
+    fun evaluate(script: String, name: String): Any? {
+        // T89: 编译/求值全链路打点 — name != "<eval>" 才是脚本加载 (每帧 tick 是 <eval>, 不打避免刷屏)
+        // 这条 "executeScript 开始" 是 native 层崩溃前能留下的最后口供, 黑屏定位关键
+        val trace = name != "<eval>"
+        val t0 = if (trace) android.os.SystemClock.elapsedRealtime() else 0L
+        if (trace) android.util.Log.w("V8Eval", "executeScript 开始: $name (${script.length / 1024}KB)")
+        return try {
+            val r = v8.executeScript(script, name, 0)
+            if (trace) android.util.Log.w("V8Eval", "executeScript 完成: $name (${android.os.SystemClock.elapsedRealtime() - t0}ms)")
+            if (r is V8Value) global.toKotlin(r) else r
+        } catch (e: V8ResultUndefined) {
+            // V8: 表达式无返回值时抛此异常 (对应 QuickJS 返回 undefined) — 吞掉, 返回 null
+            if (trace) android.util.Log.w("V8Eval", "executeScript 完成(无返回): $name (${android.os.SystemClock.elapsedRealtime() - t0}ms)")
+            null
+        } catch (e: Throwable) {
+            if (trace) android.util.Log.e("V8Eval", "executeScript 异常: $name ${e.javaClass.simpleName}: ${e.message}")
+            throw e
+        }
     }
 
     /** 全局对象 (bindObject 挂 __engine/__gl/__modNative 用) */

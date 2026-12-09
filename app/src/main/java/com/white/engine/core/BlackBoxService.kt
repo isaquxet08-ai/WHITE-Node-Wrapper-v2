@@ -70,17 +70,15 @@ class BlackBoxService : android.app.Service() {
         stopSelf()
     }
 
-    /** 原样 dump, 只按 pid 过滤, 不加任何装饰 */
+    /** 原样 dump, 零过滤 (T89: 按用户要求全量收集, crash/main 缓冲有啥装啥, 不加装饰) */
     private fun dump(cmd: String, pid: Int, w: java.io.Writer) {
         try {
             val p = Runtime.getRuntime().exec(arrayOf("sh", "-c", cmd))
-            val r = p.inputStream.bufferedReader()
-            var n = 0
-            while (true) {
-                val line = r.readLine() ?: break
-                if (line.contains("($pid)") || line.contains("$pid)") || cmd.contains("crash")) {
+            p.inputStream.bufferedReader().useLines { lines ->
+                var n = 0
+                lines.forEach { line ->
                     w.write(line); w.write("\n"); n++
-                    if (n > 500) break
+                    if (n > 3000) return@forEach   // 仅防止死循环撑爆, 3000 行远超实际缓冲
                 }
             }
         } catch (e: Throwable) { w.write("dump failed: ${e.message}\n") }

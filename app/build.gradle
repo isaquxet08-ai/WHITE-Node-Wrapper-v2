@@ -3,7 +3,7 @@ android {
     namespace 'com.white.engine'
     compileSdk 34
     defaultConfig {
-        applicationId "com.white.game.cliop"; minSdk 26; targetSdk 28; versionCode 102; versionName "5.0.0-v8"
+        applicationId "com.white.game.cliop"; minSdk 26; targetSdk 28; versionCode 103; versionName "5.0.0-v8-fulllog"
         // T88: V8 引擎版 — minSdk 26 (J2V8 硬性要求, 真机 Android 10+ 满足)
         // 不设 abiFilters, J2V8 全架构 .so 原样打进 (原版游戏本就大, 不为体积裁剪)
     }

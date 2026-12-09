@@ -113,7 +113,14 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 📜 T85: 黑匣子第一个启动 — 会话目录/全核心跳/进程外哨兵 (内部先通 FileLogger, 先于一切)
+        // ★ T89: 全量日志最先接通 — 早于黑匣子/引擎/GL 一切初始化, 零过滤抓全程 (含编译加载阶段)
+        com.white.engine.core.LogcatCapture.start(this)
+        FileLogger.w("BOOT", "════════════════════════════════════════════════")
+        FileLogger.w("BOOT", "WHITE 引擎 5.0.0-v8-fulllog 启动 | V8 JIT (TurboFan)")
+        FileLogger.w("BOOT", "全量日志已接通: 零过滤/零分类 — 系统+Activity+所有进程有啥装啥")
+        FileLogger.w("BOOT", "落盘: /storage/emulated/0/WHITE/日志/通用日志.log")
+        FileLogger.w("BOOT", "════════════════════════════════════════════════")
+        // 📜 T85: 黑匣子 — 全核心跳/进程外哨兵
         com.white.engine.core.BlackBox.boot(this)
         FileLogger.w("MainActivity", "onCreate 开始")
         // T87-B: Java 崩溃统一由 FileLogger.boot 的钩子原样打进 logcat → 通用日志, 不再单写 java.txt
@@ -153,8 +160,7 @@ class MainActivity : Activity() {
         setupDomUi(glView)
         FileLogger.w("MainActivity", "DOM UI 层 (WebView) 已挂载")
 
-        // 🖥 系统原生日志抓取: logcat 本进程全量流 → WHITE/日志/logcat.txt
-        LogcatCapture.start(this)
+        // 🖥 系统原生日志抓取已在 onCreate 首行接通 (全量零过滤), 此处不再重复启动
 
         // 心跳 (GL 帧驱动): 每 3s — 若 GL 循环死了就不再出现
         engine.sched.every(3000) {
