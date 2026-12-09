@@ -113,15 +113,15 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // ★ T89: 全量日志最先接通 — 早于黑匣子/引擎/GL 一切初始化, 零过滤抓全程 (含编译加载阶段)
+        // ★ T90: FileLogger 最先 boot — 解析直写落点 + 崩溃钩子, 让后续每一行(含横幅)当场落盘
+        com.white.engine.core.BlackBox.boot(this)   // 内部先 FileLogger.boot(context)
+        // ★ T89: logcat 全量抓取接通 (零过滤, 系统+所有进程)
         com.white.engine.core.LogcatCapture.start(this)
         FileLogger.w("BOOT", "════════════════════════════════════════════════")
-        FileLogger.w("BOOT", "WHITE 引擎 5.0.0-v8-fulllog 启动 | V8 JIT (TurboFan)")
-        FileLogger.w("BOOT", "全量日志已接通: 零过滤/零分类 — 系统+Activity+所有进程有啥装啥")
-        FileLogger.w("BOOT", "落盘: /storage/emulated/0/WHITE/日志/通用日志.log")
+        FileLogger.w("BOOT", "WHITE 引擎 5.0.0-v8-directlog 启动 | V8 JIT (TurboFan)")
+        FileLogger.w("BOOT", "日志双通道: 通用日志.log(logcat全量) + 应用直写.log(同步抗崩溃, 看这个)")
+        FileLogger.w("BOOT", "落盘: /storage/emulated/0/WHITE/日志/")
         FileLogger.w("BOOT", "════════════════════════════════════════════════")
-        // 📜 T85: 黑匣子 — 全核心跳/进程外哨兵
-        com.white.engine.core.BlackBox.boot(this)
         FileLogger.w("MainActivity", "onCreate 开始")
         // T87-B: Java 崩溃统一由 FileLogger.boot 的钩子原样打进 logcat → 通用日志, 不再单写 java.txt
 
