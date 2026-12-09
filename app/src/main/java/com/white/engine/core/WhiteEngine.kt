@@ -1,9 +1,9 @@
 package com.white.engine.core
 
 import android.content.Context
-import com.whl.quickjs.wrapper.JSCallFunction
-import com.whl.quickjs.wrapper.JSObject
-import com.whl.quickjs.wrapper.QuickJSContext
+import com.white.engine.v8.JSCallFunction
+import com.white.engine.v8.JSObject
+import com.white.engine.v8.QuickJSContext
 import com.white.engine.cores.gl.WhiteRenderer
 import com.white.engine.cores.mod.ModHost
 import com.white.engine.cores.mod.ApiBridge
@@ -817,7 +817,7 @@ class WhiteEngine(val context: Context) {
                         java.lang.Boolean::class.javaPrimitiveType, java.lang.String::class.java) }) continue
                 m.isAccessible = true
                 val ptypes = m.parameterTypes
-                val marshal = { args: Array<Any?> ->
+                val marshal = { args: Array<out Any?> ->
                     val a = arrayOfNulls<Any?>(ptypes.size)
                     for (i in ptypes.indices) {
                         val v = args.getOrNull(i)

@@ -2,7 +2,11 @@ plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android {
     namespace 'com.white.engine'
     compileSdk 34
-    defaultConfig { applicationId "com.white.game.cliop"; minSdk 24; targetSdk 28; versionCode 101; versionName "4.9.4-native-E" }
+    defaultConfig {
+        applicationId "com.white.game.cliop"; minSdk 26; targetSdk 28; versionCode 102; versionName "5.0.0-v8"
+        // T88: V8 引擎版 — minSdk 26 (J2V8 硬性要求, 真机 Android 10+ 满足)
+        // 不设 abiFilters, J2V8 全架构 .so 原样打进 (原版游戏本就大, 不为体积裁剪)
+    }
     // T87-D: 实验版 — 打开 debuggable 让 ART 正常加载 jdwp agent (验证 JDWP 是否为游戏起不来的真因)
     buildTypes { release { minifyEnabled false; debuggable true } }
     lint { checkReleaseBuilds false; abortOnError false }   // T87: lintVitalRelease 误报 targetSdk(Google Play 仅对上架生效, 本地侧载不受影响)
@@ -12,6 +16,7 @@ android {
 dependencies {
     implementation 'androidx.core:core-ktx:1.12.0'
     implementation 'androidx.appcompat:appcompat:1.6.1'
-    implementation 'wang.harlon.quickjs:wrapper:0.0.18'   // v4.4.5: 换库 — cashapp evaluate 不泵微任务, 所有 await 悬死 (黑屏根因)
-    // M4: QuickJS 沙箱 → implementation 'com.dokar.quickjs:quickjs-android:...' (到时选型)
+    implementation 'wang.harlon.quickjs:wrapper:0.0.18'   // 保留作回退基线 (ENGINE=V8/QUICKJS 开关)
+    // T88: V8 JIT 引擎 — 2025-08 fork, V8 13.9, 16KB 页对齐, API 与 J2V8 兼容
+    implementation 'io.github.k4k7us23:j2v8:1.1'
 }
