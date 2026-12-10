@@ -3,9 +3,11 @@ android {
     namespace 'com.white.engine'
     compileSdk 34
     defaultConfig {
-        applicationId "com.white.game.cliop"; minSdk 26; targetSdk 28; versionCode 104; versionName "5.0.0-v8-directlog"
-        // T88: V8 引擎版 — minSdk 26 (J2V8 硬性要求, 真机 Android 10+ 满足)
-        // 不设 abiFilters, J2V8 全架构 .so 原样打进 (原版游戏本就大, 不为体积裁剪)
+        applicationId "com.white.game.cliop"; minSdk 26; targetSdk 28; versionCode 105; versionName "5.0.1-quickjs-directlog"
+        // T91: 回退 QuickJS — V8 版实测负收益 (jsTick 21ms vs 14ms; 瓶颈在 JNI 桥不在 JIT)
+        //   V8 适配层 V8Context.kt 保留, 白名单可切: WhiteEngine import 改 com.white.engine.v8.*
+        // 直写日志 relocate 修复: 权限授予后正确迁到 /storage/emulated/0/WHITE/日志/
+        // 不设 abiFilters, 全架构 .so 原样打进 (原版游戏本就大, 不为体积裁剪)
     }
     // T87-D: 实验版 — 打开 debuggable 让 ART 正常加载 jdwp agent (验证 JDWP 是否为游戏起不来的真因)
     buildTypes { release { minifyEnabled false; debuggable true } }

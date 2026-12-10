@@ -28,10 +28,11 @@ object FileLogger {
     const val DIRECT_LOG = "应用直写.log"
 
     @Volatile private var dir: File? = null
+    @Volatile private var appContext: android.content.Context? = null   // relocate 重解析用 (applicationContext, 不泄漏 Activity)
     private val lock = Any()
     private val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
 
-    /** 确定直写落点: 外部优先, 回退私有 (仅从 boot 传入 context 时解析) */
+    /** 确定直写落点: 外部优先 (/storage/emulated/0/WHITE/日志/), 回退私有 (仅 boot 前无权限时) */
     private fun resolveDir(context: android.content.Context): File? {
         val ext = File(EXTERNAL_DIR)
         return try {
@@ -45,6 +46,7 @@ object FileLogger {
 
     /** 崩溃钩子: 原样打印 + 直写, 不做任何加工 */
     fun boot(context: android.content.Context) {
+        appContext = context.applicationContext
         dir = resolveDir(context)
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
@@ -59,8 +61,32 @@ object FileLogger {
         }
     }
 
-    /** 存储权限授予后外部目录可用了 → 重解析落点 */
-    fun relocate() { synchronized(lock) { dir = null } }
+    /**
+     * 存储权限授予后 → 直写落点迁到外部 /storage/emulated/0/WHITE/日志/。
+     * ★ 旧实现 `dir = null` 是 bug: direct() 里 `dir ?: return` 会永久跳过, 直写通道自此停摆,
+     *   日志再也不会出现在外部目录 (用户只能在私有 filesDir/logs 找到)。
+     * 新实现: 异步解析 + 搬迁历史直写日志 (绝不阻塞 UI 线程) + 原子切换 dir。
+     */
+    fun relocate() {
+        val c = appContext ?: return
+        val want = resolveDir(c) ?: return
+        val cur = synchronized(lock) { dir }
+        if (cur?.absolutePath == want.absolutePath) return   // 已在目标目录
+        Thread {
+            try {
+                // 把私有目录里的历史直写日志搬到外部, 保证"最后一行"不丢在旧落点
+                if (cur != null && cur.absolutePath != want.absolutePath) {
+                    val from = File(cur, DIRECT_LOG)
+                    if (from.exists()) {
+                        val to = File(want, DIRECT_LOG)
+                        from.inputStream().use { inp -> to.outputStream().use { out -> inp.copyTo(out) } }
+                        from.delete()
+                    }
+                }
+            } catch (ignored: Throwable) {}
+            synchronized(lock) { dir = want }   // 后续每一行直接写外部
+        }.apply { isDaemon = true; name = "white-directlog-relocate"; start() }
+    }
 
     /** 同步直写一行 (崩溃钩子也走这里) — 绝不让写日志的异常影响业务 */
     private fun direct(level: String, tag: String, msg: String) {

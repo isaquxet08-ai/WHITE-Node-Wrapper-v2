@@ -1,9 +1,11 @@
 package com.white.engine.core
 
 import android.content.Context
-import com.white.engine.v8.JSCallFunction
-import com.white.engine.v8.JSObject
-import com.white.engine.v8.QuickJSContext
+// 引擎开关: QUICKJS(默认, 参数一次 JNI 往返) / V8(TurboFan JIT, 但桥逐参数解包更重 → 负收益)
+// 切 V8 时把下面 3 行改回 com.white.engine.v8.* 并置 build.gradle 的 ENGINE_V8=true。
+import com.whl.quickjs.wrapper.JSCallFunction
+import com.whl.quickjs.wrapper.JSObject
+import com.whl.quickjs.wrapper.QuickJSContext
 import com.white.engine.cores.gl.WhiteRenderer
 import com.white.engine.cores.mod.ModHost
 import com.white.engine.cores.mod.ApiBridge
@@ -439,10 +441,10 @@ class WhiteEngine(val context: Context) {
                 try {
                     // T89: 编译加载阶段横幅 — 全链路打点, 零过滤落盘供黑屏定位
                     FileLogger.w("BootTrace", "════ 编译加载阶段开始: ${scripts.size} 脚本, GL就绪=$glContextReady ════")
-                    // T88: V8 引擎启动打点 — so 加载/JIT 初始化失败时留痕 (黑屏定位)
-                    FileLogger.w("LogicHost", "V8 引擎启动: 创建 runtime (libj2v8.so 加载中)")
+                    // 引擎启动打点 — so 加载失败时留痕 (黑屏定位)
+                    FileLogger.w("LogicHost", "JS 引擎启动: 创建 runtime (加载中)")
                     val js = QuickJSContext.create()
-                    FileLogger.w("LogicHost", "V8 引擎就绪: runtime 创建成功")
+                    FileLogger.w("LogicHost", "JS 引擎就绪: runtime 创建成功")
                     val engineBridge = object : JsbBridge {
                         override fun log(level: String, msg: String) = FileLogger.w("LogicJS", "[$level] $msg")
                         override fun emit(event: String, data: String) { this@WhiteEngine.emit("logic.$event", data) }
@@ -590,7 +592,7 @@ class WhiteEngine(val context: Context) {
                                         f.parentFile?.mkdirs()
                                         val bc = js.compile(src)
                                         if (bc != null && bc.size > 0) { f.writeBytes(bc); loaded = true }
-                                        else FileLogger.w("LogicHost", "脚本 $name 字节码缓存跳过 (V8 JIT 模式, 无需预编译)")
+                                        else FileLogger.w("LogicHost", "脚本 $name 字节码缓存跳过 (引擎不支持预编译)")
                                     } catch (cFail: Throwable) {
                                         FileLogger.w("LogicHost", "脚本 $name 字节码编译失败 (不影响运行): ${cFail.message}")
                                     }

@@ -21,6 +21,7 @@ echo "── zipalign + apksigner (统一签名: release.keystore/white-native)"
 zipalign -f -p 4 "$WORK-unsigned.apk" "$WORK-aligned.apk"
 apksigner sign --ks "$KS" --ks-key-alias white-native \
   --ks-pass "pass:$STORE_PASS" --key-pass "pass:$STORE_PASS" \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
   --out "/workspace/WHITE-$VER.apk" "$WORK-aligned.apk"
 apksigner verify --print-certs "/workspace/WHITE-$VER.apk" | head -3
 rm -f "$WORK-unsigned.apk" "$WORK-aligned.apk"
