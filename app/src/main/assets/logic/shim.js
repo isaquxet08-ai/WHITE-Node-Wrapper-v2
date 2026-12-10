@@ -437,7 +437,10 @@
   // 有限数归零 (防 NaN/∞ 流入 GL)
   function fin(v) { v = +v; return isFinite(v) ? v : 0; }
 
-  function makeCanvas2D(canvasEl) {
+  function makeCanvas2D(canvasEl, opts) {
+    // T94: willReadFrequently=true 的画布 = 引擎立绘分析 (cropCanvas/partFromCanvas/layerColor),
+    // 它们只需 alpha+边界+主色 → 走 Java alphaInfo 快路径, 免 16MB RGBA 回传 + 纯JS inflate。
+    var readFreq = !!(opts && opts.willReadFrequently);
     var logBudget = {};   // 同名指令只留痕前 3 次, 防 60fps 日志风暴
     function logOp(name, detail) {
       logBudget[name] = (logBudget[name] || 0) + 1;
@@ -455,18 +458,47 @@
       if (mirror && mirrorGen === gen && mirror.length === need) return mirror;
       var t0 = Date.now();
       var u8 = null;
-      // v4.5.5: 压缩通道 — Java 端 Deflate RGBA (立绘透明区压缩比 ~99%), inflate 替代 22MB Base64 全量解码
-      try {
-        var z64 = E.canvasPixelsB64Z ? E.canvasPixelsB64Z(surf.cid) : '';
-        if (z64) {
-          var zb = b64ToU8(z64);
-          u8 = puffZ(zb);
-          if (perf.pullN <= 3 || perf.pullN === 10 || perf.pullN === 30)
-            E.log('info', '[perf] 压缩回传: ' + zb.length + 'B 压缩 → ' + (u8.length >> 10) + 'KB RGBA (比率 ' + (zb.length * 100 / Math.max(1, u8.length)).toFixed(1) + '%)');
+
+      // ═══ T94 快路径: willReadFrequently 画布 = 引擎立绘分析 ═══
+      // 游戏 cropCanvas/partFromCanvas 只读 alpha, layerColor 只读中心小块 RGB。
+      // Java alphaInfo() 在 native 侧一次算出 bbox|主色|Deflate(alpha), JS 只解 1/4 数据,
+      // 免掉旧链路 "16MB RGBA 回传 + 纯JS puffZ 逐bit inflate 2.4s/张" 的大头。
+      if (readFreq && E.canvasAlphaInfo) {
+        try {
+          var info = E.canvasAlphaInfo(surf.cid);
+          if (info) {
+            var seg = info.split('|');
+            var ab = seg.length >= 3 ? puffZ(b64ToU8(seg[2])) : null;
+            if (ab && ab.length >= surf.w * surf.h) {
+              var cc = seg[1] ? seg[1].split(',') : ['0','0','0'];
+              var R = +cc[0] || 0, G = +cc[1] || 0, B = +cc[2] || 0;
+              u8 = new Uint8ClampedArray(need);
+              for (var q = 0, p = 0; q < need; q += 4, p++) {
+                u8[q] = R; u8[q+1] = G; u8[q+2] = B; u8[q+3] = ab[p];
+              }
+              if (perf.pullN <= 3)
+                E.log('info', '[perf] alphaInfo快路径 ' + surf.w + 'x' + surf.h + ' 边界=' + seg[0] + ' 主色=' + seg[1] + ' ' + (Date.now() - t0) + 'ms');
+            }
+          }
+        } catch (aErr) {
+          E.log('warn', '[shim] alphaInfo 快路径失败, 回退 RGBA: ' + aErr.message);
+          u8 = null;
         }
-      } catch (zErr) {
-        E.log('warn', '[shim] 压缩通道失败, 回退明文: ' + zErr.message);
-        u8 = null;
+      }
+
+      // 回退原压缩通道 (非分析画布 / 快路径失败): Java Deflate RGBA → JS puffZ inflate
+      if (!u8 || u8.length < need) {
+        try {
+          var z64 = E.canvasPixelsB64Z ? E.canvasPixelsB64Z(surf.cid) : '';
+          if (z64) {
+            var zb = b64ToU8(z64);
+            var inf = puffZ(zb);
+            if (inf && inf.length >= need) u8 = inf;
+          }
+        } catch (zErr) {
+          E.log('warn', '[shim] 压缩通道失败, 回退明文: ' + zErr.message);
+          u8 = null;
+        }
       }
       if (!u8 || u8.length < need) {
         var b64 = E.canvasPixelsB64(surf.cid);
@@ -1229,11 +1261,12 @@
 
     if (tag === 'canvas') {
       target.__ctxCache = {};   // v4.5.1: 同一画布同一上下文 (partFromCanvas 二次 getContext(2d) 必须拿到同一状态)
-      target.getContext = function (type) {
+      target.getContext = function (type, opts) {
         var t = String(type).toLowerCase();
-        var key = t === '2d' ? '2d' : (t.indexOf('webgl') === 0 ? 'webgl' : null);
+        var rf = !!(opts && opts.willReadFrequently);
+        var key = t === '2d' ? (rf ? '2d.rf' : '2d') : (t.indexOf('webgl') === 0 ? 'webgl' : null);
         if (key && target.__ctxCache[key]) return target.__ctxCache[key];
-        if (t === '2d') { E.log('info', '[DOM] <canvas>.getContext(2d) → 位图后端上下文'); var c2 = makeCanvas2D(proxy); if (key) target.__ctxCache[key] = c2; return c2; }
+        if (t === '2d') { E.log('info', '[DOM] <canvas>.getContext(2d' + (rf ? ',willReadFrequently' : '') + ') → 位图后端上下文'); var c2 = makeCanvas2D(proxy, opts); if (key) target.__ctxCache[key] = c2; return c2; }
         if (t.indexOf('webgl') === 0) { var glc = makeWebGL2(proxy); E.log('info', '[DOM] <canvas>.getContext(' + type + ') → ' + (glc ? 'WebGL2 直通桥' : 'null (桥不可用)')); if (key) target.__ctxCache[key] = glc; return glc; }
         E.log('warn', '[DOM] <canvas>.getContext(' + type + ') → null');
         return null;
@@ -1512,13 +1545,14 @@ cssomnom/dist/parse.js:
   //   "WebGL2 is not available in this browser" (white-engine.js:2229) → 渲染器起不来 → 黑屏。
   // 修法: 沿实例原型链找到 HTMLCanvasElement.prototype, 原型级覆盖 getContext ——
   //   预置元素 / createElement / innerHTML 解析出的画布全覆盖 (与 appendChild 钩子同套路)。
-  function canvasGetContext(type) {
+  function canvasGetContext(type, opts) {
     var el = this;
     var t = String(type || '').toLowerCase();
-    var key = t === '2d' ? '2d' : (t.indexOf('webgl') === 0 ? 'webgl' : null);
+    var rf = !!(opts && opts.willReadFrequently);
+    var key = t === '2d' ? (rf ? '2d.rf' : '2d') : (t.indexOf('webgl') === 0 ? 'webgl' : null);
     if (!el.__ctxCache) { try { el.__ctxCache = {}; } catch (e) { return null; } }
     if (key && key in el.__ctxCache) return el.__ctxCache[key];   // null 也缓存 (桥不可用不重复建)
-    if (t === '2d') { E.log('info', '[DOM] <canvas>.getContext(2d) → 位图后端上下文'); var c2 = makeCanvas2D(el); if (key) el.__ctxCache[key] = c2; return c2; }
+    if (t === '2d') { E.log('info', '[DOM] <canvas>.getContext(2d' + (rf ? ',willReadFrequently' : '') + ') → 位图后端上下文'); var c2 = makeCanvas2D(el, opts); if (key) el.__ctxCache[key] = c2; return c2; }
     if (t.indexOf('webgl') === 0) { var glc = makeWebGL2(el); E.log('info', '[DOM] <canvas>.getContext(' + type + ') → ' + (glc ? 'WebGL2 直通桥' : 'null (桥不可用)')); if (key) el.__ctxCache[key] = glc; return glc; }
     E.log('warn', '[DOM] <canvas>.getContext(' + type + ') → null');
     return null;

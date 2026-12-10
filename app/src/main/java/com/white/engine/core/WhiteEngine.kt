@@ -37,7 +37,7 @@ internal const val GAME_FILE_MISS = "@@GAME_FILE_NOT_FOUND@@"
  * 不存在跨线程队列积压。设 false 回退 v4.8 多核模型 (逻辑线程 + GL_QUEUE 录制回放 + latch)。
  * 两者的差异仅在线程路由与 __gl 桥模式; LogicHost/游戏逻辑代码完全相同。
  */
-internal const val SYNCHRONOUS_GL = true
+internal const val SYNCHRONOUS_GL = false   // T94: 实测 T92 同步模型 jsTick 639ms/帧卡死首帧, 回退多核基线 (jsTick 16ms)
 
 /** 游戏资源路径解析缓存 (v0.4.0: 抽出三级查找, 供文本桥/图片桥复用) — CHM 不允许 null, miss 用哨兵文件 */
 internal val gameFilePathCache = java.util.concurrent.ConcurrentHashMap<String, java.io.File>()
@@ -109,6 +109,7 @@ interface JsbBridge {
     fun canvasClearRect(cid: Int, x: Int, y: Int, w: Int, h: Int): Boolean
     fun canvasPixelsB64(cid: Int): String         // RGBA bytes → Base64 (getImageData 用)
     fun canvasPixelsB64Z(cid: Int): String        // v4.5.5 RGBA → Deflate → Base64 (压缩回传, shim puffZ 解压)
+    fun canvasAlphaInfo(cid: Int): String         // T94: 只回传 bbox|主色|Deflate(alpha), 根治 16MB RGBA 回传 + 纯JS inflate
     fun canvasRegionB64(cid: Int, x: Int, y: Int, w: Int, h: Int): String  // v4.5.3 子区域像素 (部件裁剪热路径)
     fun canvasToTexture(cid: Int): Int            // 画布位图 → GL 纹理 texId (texImage2D(canvas) 源)
     fun canvasPutImageB64(cid: Int, b64: String, dx: Int, dy: Int, w: Int, h: Int): Boolean  // putImageData (填充遮罩)
@@ -542,6 +543,7 @@ class WhiteEngine(val context: Context) {
                             com.white.engine.cores.gl.CanvasSurfaces.clearRect(cid, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat())
                         override fun canvasPixelsB64(cid: Int): String = com.white.engine.cores.gl.CanvasSurfaces.pixelsB64(cid)
                         override fun canvasPixelsB64Z(cid: Int): String = com.white.engine.cores.gl.CanvasSurfaces.pixelsB64Z(cid)
+                        override fun canvasAlphaInfo(cid: Int): String = com.white.engine.cores.gl.CanvasSurfaces.alphaInfo(cid)
                         override fun canvasRegionB64(cid: Int, x: Int, y: Int, w: Int, h: Int): String =
                             com.white.engine.cores.gl.CanvasSurfaces.regionB64(cid, x, y, w, h)
                         override fun canvasPutImageB64(cid: Int, b64: String, dx: Int, dy: Int, w: Int, h: Int): Boolean {

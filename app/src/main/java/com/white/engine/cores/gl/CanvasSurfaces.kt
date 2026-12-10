@@ -134,6 +134,75 @@ object CanvasSurfaces {
     }
 
     /**
+     * T94 根治位图回传: 一次算出游戏立绘管线真正需要的东西, 只回传紧凑结果。
+     *
+     * 游戏 white-engine.js 对 intro 部件画布只做三件事 (loadEmbeddedAssets):
+     *   ① cropCanvas   — 扫 alpha 找边界框 (x0,y0,x1,y1)
+     *   ② partFromCanvas — 提取 alpha 通道 Uint8Array (运行时命中检测 covered() 用)
+     *   ③ layerColor   — 中心 s2×s2 区域 alpha>250 的 RGB 均值
+     * 旧链路把整张 RGBA (1786×2351=16MB) Deflate 回 JS 再纯 JS inflate (puffZ 逐bit解码 ~2.4s/张),
+     * 只为拿上述三项。本方法在 Java native 侧一次 getPixels 算出全部, 只回传 alpha 通道 (1/4 数据)。
+     *
+     * 返回格式: "x0,y0,x1,y1|r,g,b|BASE64(Deflate(alpha[]))"
+     *   - bbox: alpha>0 的像素边界 (全透明则为 -1,-1,-1,-1)
+     *   - r,g,b: 0-255 整数, 中心主色 (复现 layerColor 算法)
+     *   - alpha: 行优先 w*h 字节, Deflate(BEST_SPEED) + Base64(NO_WRAP)
+     */
+    fun alphaInfo(id: Int): String = synchronized(lock) {
+        val bmp = bitmaps[id] ?: return ""
+        try {
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val w = bmp.width; val h = bmp.height; val n = w * h
+            val px = IntArray(n)
+            bmp.getPixels(px, 0, w, 0, 0, w, h)
+            val alpha = ByteArray(n)
+            var x0 = w; var y0 = h; var x1 = -1; var y1 = -1
+            for (i in 0 until n) {
+                val a = (px[i] ushr 24) and 0xFF
+                alpha[i] = a.toByte()
+                if (a > 0) {
+                    val y = i / w; val x = i - y * w
+                    if (x < x0) x0 = x
+                    if (x > x1) x1 = x
+                    if (y < y0) y0 = y
+                    if (y > y1) y1 = y
+                }
+            }
+            // layerColor: 中心 s2×s2, alpha>250 求 RGB 均值
+            val s2 = (Math.max(4, Math.min(48, Math.floor(Math.min(w, h) / 3.0).toInt())))
+                .coerceAtMost(Math.min(w, h))
+            val cx = Math.max(0, (w - s2) / 2); val cy = Math.max(0, (h - s2) / 2)
+            var rr = 0L; var gg = 0L; var bb = 0L; var cnt = 0
+            for (yy in cy until Math.min(cy + s2, h)) {
+                val row = yy * w
+                for (xx in cx until Math.min(cx + s2, w)) {
+                    val p = px[row + xx]
+                    if (((p ushr 24) and 0xFF) > 250) {
+                        rr += (p shr 16) and 0xFF; gg += (p shr 8) and 0xFF; bb += p and 0xFF; cnt++
+                    }
+                }
+            }
+            val r = if (cnt > 0) (rr / cnt).toInt() else 0
+            val g = if (cnt > 0) (gg / cnt).toInt() else 0
+            val b = if (cnt > 0) (bb / cnt).toInt() else 0
+
+            val t1 = android.os.SystemClock.elapsedRealtime()
+            val defl = java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED, false)
+            defl.setInput(alpha)
+            defl.finish()
+            val baos = java.io.ByteArrayOutputStream(n / 8 + 64)
+            val buf = ByteArray(65536)
+            while (!defl.finished()) { val got = defl.deflate(buf); baos.write(buf, 0, got) }
+            defl.end()
+            val z = baos.toByteArray()
+            val b64 = android.util.Base64.encodeToString(z, android.util.Base64.NO_WRAP)
+            if (n >= 300000)
+                com.white.engine.core.FileLogger.w("CanvasSurf", "[perf] alphaInfo ${w}x${h}: 扫描 ${t1 - t0}ms + 压缩 ${android.os.SystemClock.elapsedRealtime() - t1}ms (${z.size shr 10}KB alpha)")
+            "$x0,$y0,$x1,$y1|$r,$g,$b|$b64"
+        } catch (e: Throwable) { "" }
+    }
+
+    /**
      * v4.5.3 子区域像素 → RGBA → Base64。
      * 部件裁剪热路径: 原实现每次 getImageData 都整画布回传 (4096² 立绘 = 64MB RGBA → 85MB Base64
      * 跨 JNI+QuickJS 双拷贝 = 每部件 ~8s); 区域化后单次只传部件自身的小矩形。

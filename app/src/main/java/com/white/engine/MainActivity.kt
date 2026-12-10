@@ -118,7 +118,7 @@ class MainActivity : Activity() {
         // ★ T89: logcat 全量抓取接通 (零过滤, 系统+所有进程)
         com.white.engine.core.LogcatCapture.start(this)
         FileLogger.w("BOOT", "════════════════════════════════════════════════")
-        FileLogger.w("BOOT", "WHITE 引擎 5.0.2-syncgl 启动 | QuickJS + 原版单线程同步模型 (JS+GL 同线程, 零队列零latch)")
+        FileLogger.w("BOOT", "WHITE 引擎 5.0.3-alphafast 启动 | QuickJS 多核 + Java alphaInfo 根治立绘回传")
         FileLogger.w("BOOT", "日志双通道: 通用日志.log(logcat全量) + 应用直写.log(同步抗崩溃, 看这个)")
         FileLogger.w("BOOT", "落盘: /storage/emulated/0/WHITE/日志/")
         FileLogger.w("BOOT", "════════════════════════════════════════════════")
