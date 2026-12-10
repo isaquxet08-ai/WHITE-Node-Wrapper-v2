@@ -92,8 +92,8 @@ class WhiteRenderer(private val engine: WhiteEngine) : GLSurfaceView.Renderer {
     }
 
     private var drawErrorsLogged = 0
-    // v4.7.7 帧耗时分解累计器 (v4.8.0: jsTick 段迁逻辑线程 PerfLog, GL 侧仅 3 段)
-    private var perfAccQ = 0L; private var perfAccL = 0L; private var perfAccF = 0L
+    // T93: 帧耗时分解 — js(同步JS tick) / gl(beginFrame+回放+2D层) / swap
+    private var perfAccJs = 0L; private var perfAccQ = 0L; private var perfAccF = 0L
     private var perfN = 0
     private var glThreadPinned = false
     private var firstFrameLogged = false
@@ -107,30 +107,36 @@ class WhiteRenderer(private val engine: WhiteEngine) : GLSurfaceView.Renderer {
         lastTs = now
 
         try {
-            // v4.8.0 多核架构帧序: GL 线程只做集合 — 回放逻辑线程录制的 GL 指令 → 2D 层合成 → swap
+            // ═══ T93 原版单线程同步模型 ═══
+            // 帧首先跑 JS tick: JS 与 __gl 调用同在 GL 线程, DIRECT 直调当场执行 (与浏览器 rAF 同语义),
+            // 天然被 VSync 节流 → 一帧产生的 GL 指令当场画完, 无跨线程队列、无积压、无 latch 等待。
+            val tJs0 = System.nanoTime()
+            engine.logic.onRenderFrame(dt)
+            val tJ1 = System.nanoTime()
+            perfAccJs += tJ1 - tJs0
+
+            // 回退多核模型: 回放逻辑线程录制的 GL 指令 (同步模型下队列恒空, 此调用零成本)
             backend.beginFrame()
-            val tQ0 = System.nanoTime()
-            val flushed = engine.flushGlCmds()           // v4.8.0: 逻辑线程 __gl 录制指令回放
+            val flushed = engine.flushGlCmds()
             while (true) {
                 val action = renderQueue.poll() ?: break
                 try { action() } catch (e: Throwable) {
                     if (drawErrorsLogged++ < 5) FileLogger.w("Render", "渲染指令异常: ${e.javaClass.simpleName}: ${e.message}")
                 }
             }
-            val tJ1 = tQ0   // v4.8.0: jsTick 已迁逻辑线程 (PerfLogic 独立打点), GL 侧无此段
             drawScreenLayers()                           // v4.6.0: #ov/#static 2D 层 lighten 合成 (mix-blend-mode 对齐)
             val tL0 = System.nanoTime()
             overlays.values.sortedBy { it.second }       // 按 z 稳定排序, 一次画完
                 .forEach { backend.drawOverlay(it.first, it.second, it.third) }
             backend.endFrame()
             val tEnd = System.nanoTime()
-            // v4.7.7: 帧耗时分解 — cmds(指令回放+mod队列) / layers(2D层纹理) / 汇总, 低帧率下每10帧一条
-            perfAccQ += tJ1 - tQ0; perfAccL += tL0 - tJ1; perfAccF += tEnd - tL0
+            // T93: 帧耗时分解 — js / gl(beginFrame+回放+2D层) / swap, 每10帧一条
+            perfAccQ += tL0 - tJ1; perfAccF += tEnd - tL0
             perfN++
             if (perfN >= 10) {
                 val ms = { ns: Long -> "%.1f".format(ns / 1_000_000.0 / perfN) }
-                FileLogger.w("Perf", "帧耗时分解(每帧均值 x${perfN}): cmds=${ms(perfAccQ)}ms layers=${ms(perfAccL)}ms overlays+swap=${ms(perfAccF)}ms 回放=${flushed}条")
-                perfAccQ = 0; perfAccL = 0; perfAccF = 0; perfN = 0
+                FileLogger.w("Perf", "帧耗时分解(x${perfN}): js=${ms(perfAccJs)}ms gl=${ms(perfAccQ)}ms swap=${ms(perfAccF)}ms 回放=${flushed}条")
+                perfAccJs = 0; perfAccQ = 0; perfAccF = 0; perfN = 0
             }
             if (!firstFrameLogged) { firstFrameLogged = true; FileLogger.w("Render", "首帧渲染完成 (渲染循环正式运转)") }
         } catch (e: Throwable) {

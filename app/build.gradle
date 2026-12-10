@@ -3,10 +3,12 @@ android {
     namespace 'com.white.engine'
     compileSdk 34
     defaultConfig {
-        applicationId "com.white.game.cliop"; minSdk 26; targetSdk 28; versionCode 105; versionName "5.0.1-quickjs-directlog"
+        applicationId "com.white.game.cliop"; minSdk 26; targetSdk 28; versionCode 106; versionName "5.0.2-syncgl"
+        // T93: 原版单线程同步模型 — JS+GL 同在 GL 线程, __gl DIRECT 直调, 去掉队列/latch
+        //   消除三害: 队列雪崩(10万条) + shader latch 风暴(启动8.4s) + recycled bitmap 并发(14次)
+        //   开关 WhiteEngine.kt 的 SYNCHRONOUS_GL (true=同步/false=回退多核), 一键切换。
         // T91: 回退 QuickJS — V8 版实测负收益 (jsTick 21ms vs 14ms; 瓶颈在 JNI 桥不在 JIT)
-        //   V8 适配层 V8Context.kt 保留, 白名单可切: WhiteEngine import 改 com.white.engine.v8.*
-        // 直写日志 relocate 修复: 权限授予后正确迁到 /storage/emulated/0/WHITE/日志/
+        // 直写日志保留: 权限授予后正确迁到 /storage/emulated/0/WHITE/日志/
         // 不设 abiFilters, 全架构 .so 原样打进 (原版游戏本就大, 不为体积裁剪)
     }
     // T87-D: 实验版 — 打开 debuggable 让 ART 正常加载 jdwp agent (验证 JDWP 是否为游戏起不来的真因)

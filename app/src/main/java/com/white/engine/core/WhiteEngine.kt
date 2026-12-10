@@ -31,6 +31,14 @@ internal var GAME_DIR = java.io.File("/storage/emulated/0/WHITE/game")
 /** readGameFile 未命中哨兵 (Proxy 封送不支持 null 返回, 用字符串哨兵区分 404) */
 internal const val GAME_FILE_MISS = "@@GAME_FILE_NOT_FOUND@@"
 
+/**
+ * T93 线程模型开关 — true=原版单线程同步模型 (JS+GL 同在 GL 线程, __gl DIRECT 直调)。
+ * 原版浏览器里 JS 与 WebGL 调用同线程同步执行, 天然被 VSync 节流, 一帧发多少就当场画完,
+ * 不存在跨线程队列积压。设 false 回退 v4.8 多核模型 (逻辑线程 + GL_QUEUE 录制回放 + latch)。
+ * 两者的差异仅在线程路由与 __gl 桥模式; LogicHost/游戏逻辑代码完全相同。
+ */
+internal const val SYNCHRONOUS_GL = true
+
 /** 游戏资源路径解析缓存 (v0.4.0: 抽出三级查找, 供文本桥/图片桥复用) — CHM 不允许 null, miss 用哨兵文件 */
 internal val gameFilePathCache = java.util.concurrent.ConcurrentHashMap<String, java.io.File>()
 internal val GAME_PATH_MISS = java.io.File("@@GAME_PATH_MISS@@")
@@ -323,6 +331,16 @@ class WhiteEngine(val context: Context) {
         // tick 由逻辑线程的 Choreographer (VSync) 驱动, 自算 dt — 渲染与 JS 解耦后互不饿死。
         private val logicThread = android.os.HandlerThread("QJSLogic").also { it.start() }
         private val logicHandler = android.os.Handler(logicThread.looper)
+
+        /**
+         * T93: 统一 JS 执行线程投递口。
+         * 单线程同步模型下, QuickJS 上下文与所有 JS 调用都在 GL 渲染线程执行 (renderer.glRun 的
+         * queueEvent 即投递到 GL 线程), 与原版浏览器 "JS+GL 同线程" 语义一致;
+         * 回退时仍走专用逻辑线程。所有 qjs 访问点都必须经此方法, 保证线程亲和性不被破坏。
+         */
+        private fun postJs(block: () -> Unit) {
+            if (SYNCHRONOUS_GL) renderer.glRun(block) else logicHandler.post(block)
+        }
         private var lastTickNs = 0L
         private var tickStarted = false
         private var tickAccNs = 0L; private var tickN = 0; private var pumpAcc = 0L
@@ -360,7 +378,7 @@ class WhiteEngine(val context: Context) {
         /** 输入泵: 主线程触摸事件 → 逻辑线程 (JS 所在线程) __onTouch(type,x,y) + 垫片 window 事件派发 */
         fun onTouch(type: String, x: Float, y: Float) {
             if (!touchFnReady) return
-            logicHandler.post {
+            postJs {
                 try {
                     // 垫片事件层: window/document 的 touchstart/move/end 监听器 (若原版用 DOM 事件)
                     qjs?.evaluate("__shimDispatchInput && __shimDispatchInput('touch$type', $x, $y)")
@@ -375,7 +393,7 @@ class WhiteEngine(val context: Context) {
         fun domClick(eid: String) {
             FileLogger.w("LogicHost", "domClick 收到: '$eid'")   // v4.6.6 点击链诊断
             if (eid.isEmpty()) return
-            logicHandler.post {
+            postJs {
                 try {
                     qjs?.evaluate("__shimDomClick && __shimDomClick('${eid.replace("'", "\\'")}')")
                     pumpJobs()
@@ -385,7 +403,7 @@ class WhiteEngine(val context: Context) {
 
         /** v4.6.9: 音频事件回桥 — WebView 音频代理 → shim 派发 (ended/ready/retry; 逻辑线程) */
         fun onAudioEvent(type: String, data: String) {
-            logicHandler.post {
+            postJs {
                 try {
                     val d = data.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
                     qjs?.evaluate("__shimAudioEvent && __shimAudioEvent('$type', '$d')")
@@ -399,7 +417,7 @@ class WhiteEngine(val context: Context) {
          * 询问 __introStatus() 快照: 模块加载计数/WL 挂载/canvas/audio 桥状态 — 结果写 07-动画日志
          */
         fun introProbe(n: Int) {
-            logicHandler.post {
+            postJs {
                 try {
                     val r = qjs?.evaluate("(__introStatus && __introStatus()) || '\"探测接口未就绪\"'")
                     FileLogger.w("IntroLog", "KT探测#$n: $r")
@@ -430,9 +448,10 @@ class WhiteEngine(val context: Context) {
                 pendingBoot = scripts
                 return
             }
-            // v4.8.0: boot 迁逻辑线程 — shader 编译等同步 GL 调用经 latch 到 GL 线程执行
+            // T93: boot 在 GL 线程同步执行 (原版语义) — shader 编译等 GL 调用 DIRECT 直调, 零 latch。
+            // 回退多核时 postJs 走逻辑线程, 由 __gl 的 GL_QUEUE/latch 分流兜底。
             bootInProgress = true; lastProgressNs = android.os.SystemClock.elapsedRealtimeNanos()
-            logicHandler.post {
+            postJs {
                 // v4.8.1: KT 原生音频宿主 (音频线程) — 事件经 __shimAudioEvent 回派 shim
                 com.white.engine.cores.audio.AudioHost.init(
                     { p -> resolveGameFile(p) },
@@ -550,10 +569,11 @@ class WhiteEngine(val context: Context) {
                         override fun introLog(text: String) { FileLogger.w("IntroLog", text) }
                     }
                     // v4.4.5: 换 HarlonWang 绑定 — 反射桥接 (cashapp 的接口绑定限制全解除)
-                    bindObject(js, "__engine", engineBridge, mode = "LATCH_RET")
-                    // v4.8.0 多核: WebGL2 直通桥 (__gl) — 无返回值调用录制回放, 同步查询 latch 到 GL 线程
+                    // T93 同步模型: JS 已在 GL 线程 → 全部 DIRECT 直调 (零 latch 零队列), 与原版浏览器同语义。
+                    // 回退多核: __engine 用 LATCH_RET (位图串行), __gl 用 GL_QUEUE (录制回放+latch)。
+                    bindObject(js, "__engine", engineBridge, mode = if (SYNCHRONOUS_GL) "DIRECT" else "LATCH_RET")
                     val glBridge = com.white.engine.cores.gl.GlBridge(renderer)
-                    bindObject(js, "__gl", glBridge, mode = "GL_QUEUE")
+                    bindObject(js, "__gl", glBridge, mode = if (SYNCHRONOUS_GL) "DIRECT" else "GL_QUEUE")
                     bindGlBatch(js, glBridge)
                     qjs = js
                     // M2.3: 浏览器环境垫片先于任何脚本挂载 (console/timers/rAF/URL/localStorage/DOM占位)
@@ -669,16 +689,54 @@ class WhiteEngine(val context: Context) {
             catch (e: Throwable) { FileLogger.w("Watchdog", "栈获取失败: ${e.message}") }
         }
 
-        // ═══ v4.8.0: tick 已从 GL 线程迁出 — 逻辑线程 Choreographer (VSync) 驱动 ═══
+        // ═══ T93: tick 驱动 — 同步模型由 GL 线程 onDrawFrame 驱动 (原版浏览器语义) ═══
 
-        /** 启动 tick 循环 (幂等): 逻辑线程上挂 Choreographer 帧回调, 自算 dt */
+        /**
+         * T93 单帧推进 + perf 打点 (两种模型共用)。
+         * 同步模型: GL 线程的 onDrawFrame 每帧调用 → JS 与 GL 调用同线程同步完成, 天然被 VSync 节流。
+         */
+        private fun tickOneFrame(dt: Float) {
+            val t0 = android.os.SystemClock.elapsedRealtimeNanos()
+            bridgeProfiling = true
+            runTick(dt)
+            bridgeProfiling = false
+            val t1 = android.os.SystemClock.elapsedRealtimeNanos()
+            tickAccNs += t1 - t0; tickN++
+            if (tickN >= 10) {
+                // T87-A: 桥耗时 vs 纯JS 分离 — jsTick 是墙钟总时长, 扣掉桥耗时即解释器纯计算
+                val jsMs = tickAccNs / 1_000_000.0 / tickN
+                val brMs = bridgeAccNs / 1_000_000.0 / tickN
+                val pureMs = kotlin.math.max(0.0, jsMs - brMs)
+                val top = bridgeMethodNs.entries.sortedByDescending { it.value }.take(5)
+                    .joinToString(" ") { "${it.key}=%.2fms/%d次".format(it.value / 1_000_000.0, bridgeMethodN[it.key] ?: 0L) }
+                FileLogger.w("PerfLogic", "tick分解(x$tickN): jsTick=%.2fms bridge=%.2fms pureJS=%.2fms callN=%d/帧 pump=%.0f | 热方法Top5: %s"
+                    .format(jsMs, brMs, pureMs, bridgeCallN / tickN, pumpAcc.toDouble() / tickN, if (top.isEmpty()) "无" else top))
+                tickAccNs = 0; tickN = 0; pumpAcc = 0
+                bridgeAccNs = 0; bridgeCallN = 0; bridgeMethodNs.clear(); bridgeMethodN.clear()
+            }
+        }
+
+        /** GL 渲染线程每帧回调 (仅同步模型): 一帧内同步跑完 JS tick, __gl 调用 DIRECT 当场执行 */
+        fun onRenderFrame(dtSec: Float) {
+            if (!SYNCHRONOUS_GL || !tickStarted) return
+            lastTickNs = android.os.SystemClock.elapsedRealtimeNanos()   // watchdog 停滞检测
+            var dt = dtSec
+            if (dt <= 0f || dt > 0.25f) dt = 0.016f
+            tickOneFrame(dt)
+        }
+
+        /** 启动 tick 循环 (幂等): 同步模型直接就绪 (由 GL 帧驱动); 回退模型挂逻辑线程 Choreographer */
         fun startTickLoop() {
             if (tickStarted) return
             tickStarted = true
             startWatchdog()
+            lastTickNs = android.os.SystemClock.elapsedRealtimeNanos()
+            if (SYNCHRONOUS_GL) {
+                FileLogger.w("LogicHost", "tick 循环已启动 (GL 线程同步驱动, 原版模型)")
+                return
+            }
             logicHandler.post {
-                CpuAffinity.pin(big = false)   // 逻辑解释线程 → 小核
-                lastTickNs = android.os.SystemClock.elapsedRealtimeNanos()
+                CpuAffinity.pin(big = false)   // 回退: 逻辑解释线程 → 小核
                 val ch = android.view.Choreographer.getInstance()
                 val cb = object : android.view.Choreographer.FrameCallback {
                     override fun doFrame(frameTimeNanos: Long) {
@@ -686,29 +744,12 @@ class WhiteEngine(val context: Context) {
                         var dt = (now - lastTickNs) / 1_000_000_000f
                         lastTickNs = now
                         if (dt <= 0f || dt > 0.25f) dt = 0.016f   // 跳变防护 (休眠恢复/卡顿)
-                        val t0 = android.os.SystemClock.elapsedRealtimeNanos()
-                        bridgeProfiling = true
-                        runTick(dt)
-                        bridgeProfiling = false
-                        val t1 = android.os.SystemClock.elapsedRealtimeNanos()
-                        tickAccNs += t1 - t0; tickN++
-                        if (tickN >= 10) {
-                            // T87-A: 桥耗时 vs 纯JS 分离 — jsTick 是墙钟总时长, 扣掉桥耗时即解释器纯计算
-                            val jsMs = tickAccNs / 1_000_000.0 / tickN
-                            val brMs = bridgeAccNs / 1_000_000.0 / tickN
-                            val pureMs = kotlin.math.max(0.0, jsMs - brMs)
-                            val top = bridgeMethodNs.entries.sortedByDescending { it.value }.take(5)
-                                .joinToString(" ") { "${it.key}=%.2fms/%d次".format(it.value / 1_000_000.0, bridgeMethodN[it.key] ?: 0L) }
-                            FileLogger.w("PerfLogic", "tick分解(x$tickN): jsTick=%.2fms bridge=%.2fms pureJS=%.2fms callN=%d/帧 pump=%.0f | 热方法Top5: %s"
-                                .format(jsMs, brMs, pureMs, bridgeCallN / tickN, pumpAcc.toDouble() / tickN, if (top.isEmpty()) "无" else top))
-                            tickAccNs = 0; tickN = 0; pumpAcc = 0
-                            bridgeAccNs = 0; bridgeCallN = 0; bridgeMethodNs.clear(); bridgeMethodN.clear()
-                        }
+                        tickOneFrame(dt)
                         ch.postFrameCallback(this)
                     }
                 }
                 ch.postFrameCallback(cb)
-                FileLogger.w("LogicHost", "tick 循环已启动 (逻辑线程 VSync 驱动)")
+                FileLogger.w("LogicHost", "tick 循环已启动 (逻辑线程 VSync 驱动, 回退模型)")
             }
         }
 
@@ -725,7 +766,7 @@ class WhiteEngine(val context: Context) {
         }
 
         fun eval(script: String, onResult: ((Any?) -> Unit)? = null) {
-            logicHandler.post {
+            postJs {
                 val r = try { qjs?.evaluate(script)?.also { pumpJobs() } } catch (e: Throwable) {
                     FileLogger.w("LogicHost", "eval 异常: ${e.message}"); null
                 }
@@ -739,8 +780,8 @@ class WhiteEngine(val context: Context) {
          * 单模组失败不阻断其他模组。
          */
         fun evalMods(sources: List<Pair<String, String>>, bridge: Any) {
-            logicHandler.post {
-                val js = qjs ?: return@post
+            postJs {
+                val js = qjs ?: return@postJs
                 try {
                     bindObject(js, "__modNative", bridge)
                     // 预置: 挂 WHITE_NATIVE 全局 + 把 WHITE_API.bash 重定向到原生 shell (native 版无 Node 后端)
@@ -961,7 +1002,7 @@ class WhiteEngine(val context: Context) {
         }
 
         fun shutdown() {
-            logicHandler.post { try { qjs?.destroyContext() } catch (ignored: Throwable) {}; qjs = null; tickFnReady = false }
+            postJs { try { qjs?.destroyContext() } catch (ignored: Throwable) {}; qjs = null; tickFnReady = false }
             FileLogger.w("LogicHost", "逻辑层已卸载")
         }
     }
